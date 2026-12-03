@@ -156,14 +156,18 @@ def label_replies(labels: Sequence[str]) -> tuple[QuickReply, ...]:
 
 
 def render_response(response_id: str, response: Response, context: Mapping[str, Any], rng: random.Random) -> BotMessage:
-    """MissingVariable when a template's value is absent, RenderError when a rendered rich body is invalid."""
+    """MissingVariable when a template's value is absent, RenderError when a rendered rich body is invalid
+    or a text renders empty (a template whose values are all blank; static texts are never empty)."""
     replies = tuple(
         QuickReply.model_construct(label=render(q.label, context), action=q.action, block_id=q.block_id,
                                    message_text=render(q.message_text, context) if q.message_text else None)
         for q in response.replies())
     rich = response.rich
     if rich is None:
-        return BotMessage(response_id, render(rng.choice(response.bodies()), context), replies)
+        text = render(rng.choice(response.bodies()), context)
+        if not text.strip():
+            raise RenderError(f"{response_id}: the text is empty")
+        return BotMessage(response_id, text, replies)
     try:
         rendered = type(rich).model_validate(_render_all(rich.model_dump(exclude_none=True), context))
     except ValidationError as exc:

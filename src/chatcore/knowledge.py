@@ -30,7 +30,7 @@ from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from chatcore.actions.builtin import NOT_FOUND
-from chatcore.bot.loader import KAKAO_LABEL
+from chatcore.bot.loader import KAKAO_LABEL, SUGGESTIONS
 from chatcore.dialogue.values import CURRENT_TURN, ActionFn
 from chatcore.nlu.entities import bare, normalize
 from chatcore.nlu.model import Embedder, encode_passages
@@ -38,7 +38,6 @@ from chatcore.nlu.model import Embedder, encode_passages
 CHUNK_MIN, CHUNK_MAX = 300, 500  # characters (measured: bench/kb_eval.py)
 OVERLAP_MAX = 150  # the previous chunk's last sentence is repeated when at most this long
 JUDGE_DEPTH = 3  # per pool
-SUGGESTIONS = 3  # 답안 추천형: at most this many buttons
 OVERRIDE_MARGIN = 0.05  # an FAQ beats a sure block only by this much over its nearest example
 CROSS_ENCODER_THRESHOLD = 0.11  # chosen on the dev half (docs/benchmarks/kb.md)
 JudgeViews = Literal["whole", "geo", "mean"]
@@ -547,6 +546,8 @@ class KbAnswer:
     text: str
     replies: tuple[tuple[str, str], ...] = ()  # (button label, the message it sends)
     items: tuple[str, ...] = ()  # entry ids, for logs
+    title: str = ""  # the best entry's title and source (a bot's `knowledge` response may show them)
+    source: str = ""
 
 
 def answer_text(entry: Entry) -> str:
@@ -585,7 +586,7 @@ def compose(result: KbResult, settings: KbSettings) -> KbAnswer | None:
         best_of.setdefault(e.id if e.kind == "faq" else f"{e.id.split('#')[0]}#{e.heading or e.title}", e)
     if settings.mode == "instant" or result.exact or len(best_of) == 1:
         best = result.answers[0].entry
-        return KbAnswer(answer_text(best), (), (best.id,))
+        return KbAnswer(answer_text(best), (), (best.id,), best.title, best.source)
     first = list(best_of.values())[:SUGGESTIONS]
     seen: dict[str, int] = {}  # by the label as shown: names that differ only after 14 characters look alike
     replies = []
@@ -594,7 +595,8 @@ def compose(result: KbResult, settings: KbSettings) -> KbAnswer | None:
         label = button_label(name)
         seen[label] = seen.get(label, 0) + 1
         replies.append((label if seen[label] == 1 else button_label(name, f" ({seen[label]})"), e.title))
-    return KbAnswer(settings.suggest_text, tuple(replies), tuple(e.id for e in first))
+    best = result.answers[0].entry
+    return KbAnswer(settings.suggest_text, tuple(replies), tuple(e.id for e in first), best.title, best.source)
 
 
 # ---------------------------------------------------------------- in a conversation
@@ -628,7 +630,7 @@ class Knowledge:
         used = [h.entry for h in result.answers if h.entry.id in made.used]
         sources = list(dict.fromkeys(e.source for e in used if e.kind == "doc"))
         body = made.text + (f"\n\n출처: {', '.join(sources)}" if sources else "")
-        return result, KbAnswer(body, (), made.used)
+        return result, KbAnswer(body, (), made.used, answer.title, answer.source)
 
     def _vector(self, text: str, vector: FloatArray | None) -> FloatArray:
         return vector if vector is not None else self.embedder.encode([normalize(text)])[0]
