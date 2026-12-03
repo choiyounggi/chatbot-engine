@@ -11,7 +11,16 @@ import re
 import urllib.parse
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import ErrorDetails, InitErrorDetails
 
 ID = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$", max_length=64)]
@@ -155,8 +164,8 @@ def _nonblank(v: str) -> str:
     return v
 
 
-def _address(v: str) -> str:
-    return _url(v, "an address") or v
+def _address(v: str, info: ValidationInfo) -> str:
+    return _url(v, info.field_name or "an address") or v
 
 
 Text = Annotated[str, AfterValidator(_nonblank)]  # a required string that is not empty or blank
@@ -169,9 +178,14 @@ ButtonLayout = Literal["vertical", "horizontal"]  # unset: horizontal when the t
 class Link(Model):
     """Where a thumbnail or list item leads; a client picks web, then mobile or pc for its device."""
 
-    web: Url | None = None
-    pc: Url | None = None
-    mobile: Url | None = None
+    web: str | None = None
+    pc: str | None = None
+    mobile: str | None = None
+
+    @field_validator("web", "pc", "mobile")
+    @classmethod
+    def _address(cls, v: str | None, info: ValidationInfo) -> str | None:
+        return _url(v, f"link.{info.field_name}")
 
     @model_validator(mode="after")
     def _any(self) -> Link:
@@ -348,6 +362,9 @@ class CommerceCard(Model):
             raise ValueError(f"a commerce card needs exactly one thumbnail, got {len(self.thumbnails)}")
         if self.discount_rate is not None and self.discounted_price is None:
             raise ValueError("a commerce card with discount_rate needs discounted_price")
+        if self.discount is not None and self.discount > self.price:
+            raise ValueError(f"a commerce card's discount ({self.discount}) cannot be more than its price "
+                             f"({self.price})")
         return self
 
 
@@ -406,6 +423,11 @@ CAROUSEL_CARDS: dict[str, type[Card]] = {
 ITEM_CAROUSEL_PARTS = ("thumbnail", "head", "profile", "image_title")
 
 
+def _error(loc: tuple[str | int, ...], message: str, value: Any) -> InitErrorDetails:
+    """A rule's error at `loc`, worded like a validator's ValueError."""
+    return InitErrorDetails(type="value_error", loc=loc, input=value, ctx={"error": ValueError(message)})
+
+
 def _moved(error: ErrorDetails, prefix: tuple[str | int, ...]) -> InitErrorDetails:
     """A nested model's validation error, placed under `prefix`."""
     moved = InitErrorDetails(type=error["type"], loc=(*prefix, *error["loc"]), input=error["input"])
@@ -442,23 +464,32 @@ class Carousel(Model):
         if model is None:
             return data  # the type's own error is reported
         items: list[Any] = []
+        errors: list[InitErrorDetails] = []  # every item's errors, reported together
         for i, item in enumerate(data["items"]):
             if isinstance(item, BaseModel):
-                if not isinstance(item, model):
-                    raise ValueError(f"a {kind} carousel cannot hold a {type(item).__name__}")
-                items.append(item)
+                if isinstance(item, model):
+                    items.append(item)
+                else:
+                    errors.append(_error(("items", i), f"a {kind} carousel cannot hold a {type(item).__name__}", item))
                 continue
             try:
                 items.append(model.model_validate(item))
             except ValidationError as exc:  # keep each error's place inside the item
-                raise ValidationError.from_exception_data(cls.__name__, [_moved(e, ("items", i)) for e in exc.errors()]
-                                                          ) from None
+                errors += [_moved(e, ("items", i)) for e in exc.errors()]
+        header = data.get("header")
+        if header is not None and kind in ("text_card", "list_card"):
+            errors.append(_error(("header",), f"a {kind} carousel cannot have a header", header))
+        elif errors and header is not None and not isinstance(header, BaseModel):
+            try:  # raising here skips the header's own check: report it with the rest
+                CarouselHeader.model_validate(header)
+            except ValidationError as exc:
+                errors += [_moved(e, ("header",)) for e in exc.errors()]
+        if errors:
+            raise ValidationError.from_exception_data(cls.__name__, errors)
         return {**data, "items": items}
 
     @model_validator(mode="after")
     def _rules(self) -> Carousel:
-        if self.header is not None and self.type in ("text_card", "list_card"):
-            raise ValueError(f"a {self.type} carousel cannot have a header")
         if self.type == "item_card":
             for part in ITEM_CAROUSEL_PARTS:
                 if len({getattr(card, part) is None for card in self.items}) > 1:
@@ -504,7 +535,8 @@ class Response(Model):
 
     @property
     def rich(self) -> RichBody | None:
-        return next((b for b in (getattr(self, k) for k in RICH_KINDS) if b is not None), None)
+        return (self.simple_image or self.basic_card or self.list_card or self.carousel or self.text_card
+                or self.commerce_card or self.item_card)
 
     def bodies(self) -> list[str]:
         """The text bodies (one is said); empty for a rich response."""

@@ -722,6 +722,28 @@ Makefile      setup / check / test / bench / db-up (Phase 3 이후 train / chat 
   - **⑥ 지연만 미달: p95 202ms → 343ms.** 교차 인코더가 후보 6개를 읽는 데만 약 156ms라, 무엇을 더 읽든 200ms를 넘는다.
 - **결정:** 처음엔 기본을 지금대로(whole 0.11) 두고 `--kb-judge-views mean`으로 켜게 했다. **2026-11-13 영기가 지연 343ms를 받아들여 기본을 mean(기준점 0.41)으로 바꿨다**("켜줘"). 예전 판단은 `--kb-judge-views whole`. 그 전에 만든 측정 리포트(kb, rag, augment, spelling)는 whole 0.11로 잰 것이다.
 
+### 빌더 단계 E-K — 카카오 응답 형식 전체 (2026-12-03, 영기 요청: "카카오와 같은 규칙, 같은 모양")
+- **왜:** 시나리오의 답변마다 사용자가 고른 형식으로 답하고, 최종적으로 지식베이스(RAG) 답도 카드로 보내기 위해. 카카오 연동은 하지 않고 형식과 규칙만 가져온다. 규격 문서는 위젯 레포 `docs/rich-formats-plan.md` §1(엔진·빌더·위젯이 같이 따른다)이고, 이 단계는 그 엔진 쪽이다.
+- **바뀐 것(모두 선택값, 필드는 카카오 필드의 snake_case):**
+
+  | 대상 | 동작 |
+  |---|---|
+  | 응답 `text_card` | `title`·`description`(하나는 필수), `buttons`, `button_layout` |
+  | 응답 `commerce_card` | `price`(0 이상 정수), `currency`(`won`만), `discount`, `discount_rate`(0~100), `discounted_price`, `thumbnails`(정확히 1개), `profile {nickname, image_url?}`, 제목·설명·버튼. `discount`는 `price`를 넘을 수 없다(최종가가 음수가 되므로, 같으면 0원) |
+  | 응답 `item_card` | `thumbnail`, `head {title}` 또는 `profile {title, image_url?, width?, height?}`, `image_title`, `item_list`(1개 이상 `{title, description}`), `item_list_alignment`(left/right), `item_list_summary`, 제목·설명·버튼 |
+  | `carousel` | `type`이 다섯 종류(`basic_card` 기본, `text_card`, `commerce_card`, `list_card`, `item_card`), 항목마다 그 종류의 카드로 읽는다(다른 종류의 필드는 그 자리 오류, 예: `carousel.items.0.thumbnail`). `header {title, description, thumbnail {image_url}}`는 basic·commerce·item 캐러셀에만 |
+  | 리스트 항목 | `action: message`(`message_text` 필수) / `block`(`block_id` 필수, 항목 제목을 말한다). 링크와 함께 못 쓴다. **버튼과 다른 점:** 블록 버튼은 `message_text`로 말할 글을 바꿀 수 있지만, 블록 항목에 `message_text`를 주면 오류다(카카오처럼 항목 제목을 말한다) |
+  | `Link` | `web`·`pc`·`mobile` 모두 선택, 하나 이상(예전엔 `web` 필수) |
+  | `Thumbnail` | `width`·`height`(0보다 큰 정수, item_card의 2:1·1:1 판단용) |
+  | 모든 카드 | `button_layout`: `vertical` 또는 `horizontal` |
+
+  - 글자 필드는 전부 `{{ }}` 템플릿을 쓸 수 있다. 숫자(`price` 등)와 선택값(`action`, `type`, `block_id`, `button_layout`, `item_list_alignment`, `currency`)은 렌더링하지 않는다. 그래서 블록이 `knowledge` 액션을 부른 뒤 텍스트 카드 설명에 `{{ results.knowledge.answer }}`를 넣으면 RAG 답이 카드로 나간다(테스트로 확인). 못 찾으면 답이 빈 글자라 카드가 성립하지 않아 폴백 응답이 나간다.
+  - 블록 버튼 검사(`block_targets`)는 모든 카드의 버튼(모든 종류의 캐러셀 안 포함)과 리스트 항목의 `block`을 본다.
+  - **API 응답:** `MessageOut.type`에 `text_card`·`commerce_card`·`item_card`, 같은 이름의 필드를 더했다. `text`(글자만 보이는 곳용 요약): 텍스트 카드는 제목·설명, 커머스 카드는 제목 + 최종가(`discounted_price`, 없으면 `price − discount`, 없으면 `price`; `7,000원`), 아이템 카드는 제목·설명 + `항목: 값` 줄들, 캐러셀은 카드 요약을 빈 줄로 잇는다.
+- **오류 대 경고:** 규격 §1-1(필수 필드, 함께 못 쓰는 필드, 헤더 금지, item_card 캐러셀의 썸네일·head·profile·image_title은 모든 카드가 쓰거나 모두 안 씀, 빈 글자, 0 이하 크기)은 **오류**라 배포·테스트 빌드가 안 된다. 카카오가 보여 주는 한도(§1-2)는 예전처럼 **경고**: 카드 버튼 가로 2·세로 3(배치는 `button_layout`, 없으면 썸네일 `fixed_ratio`면 가로), 텍스트 카드 제목 50·설명 400(캐러셀 안 128), 기본 카드 50·230, 커머스 카드 30·40, 리스트 항목 5(캐러셀 안 4), 아이템 카드 항목 10(캐러셀 안 5)·항목/요약 제목 6·요약 설명 14·프로필 제목 15·제목+설명 200(캐러셀 안 100), 캐러셀 10장(리스트 카드 캐러셀 5장), `alt_text` 50자(`simple_image`도, 카카오 simpleImage 한도도 50자). 예전 경고와 그 문구는 그대로다. **하나 달라진 것:** 썸네일이 `fixed_ratio: true`이고 `button_layout`이 없는 기본 카드는 규격 §2-1대로 버튼이 가로라, 버튼 3개부터 "a card with horizontal buttons has more than 2 buttons" 경고가 난다(예전엔 4개부터 "more than 3 buttons"). 캐러셀의 오류는 모든 카드와 머리의 것을 한 번에 알린다(`carousel.items.0.price`, `carousel.items.2.currency`, `carousel.header.description`…).
+- **호환(2026-12-03):** 샘플 봇 버전 해시는 그대로(`2f1942ec91ab`). 골든 대화 32개(49턴, 메시지 49개)를 해싱 임베더로 학습해 origin/main(`f852d25`) 코드와 이 브랜치 코드로 각각 돌려 API 응답 JSON을 비교했다. 49개 모두 `text_card`·`commerce_card`·`item_card: null`이 붙은 것만 다르고 나머지는 같다. 샘플 봇에는 카드가 없어서 E-B 테스트의 예전 카드 응답 6개(그림, 기본 카드 둘, 리스트 카드, 캐러셀 둘)도 렌더링해 비교했다. 다른 것은 새 키가 `null`로 붙은 것뿐(`button_layout`, `width`·`height`, `link.pc`·`mobile`, 리스트 항목 `action`·`message_text`·`block_id`, 캐러셀 `header`)이고 요약 `text`는 같다.
+- **호환 테스트:** 예전 형식만 쓴 문서 하나(그림, 고정 비율·보통 기본 카드, 링크 항목 리스트 카드, `type` 없는 캐러셀)의 요약 글과 경고 6개를 origin/main에서 뽑아 그대로 테스트에 고정했다(`test_a_document_with_every_old_kind_says_and_warns_as_before`).
+
 ### 이번 범위에서 뺀 것
 빌더 UI, LLM·RAG, 임베딩 모델 미세조정(SetFit 등), 메신저 연동(카카오 등), 다국어, 사용자 인증·멀티테넌시, 리치 카드형 응답. v1이 돈 뒤에 다시 판단한다.
 

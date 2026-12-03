@@ -23,12 +23,19 @@ from chatcore.bot.schema import (
     REQUIRED_RESPONSES,
     SYSTEM_ENTITIES,
     ActionStep,
+    BasicCard,
     BotDefinition,
     BranchStep,
     CallStep,
+    Card,
     CollectStep,
+    CommerceCard,
     DictionaryEntity,
+    ItemCard,
+    ListCard,
     RespondStep,
+    Response,
+    TextCard,
 )
 from chatcore.dialogue.values import SlotValueError, normalize_slot
 
@@ -36,6 +43,15 @@ MIN_EXAMPLES = 5
 # Kakao channel limits: warnings only, the engine itself serves any channel
 KAKAO_BUBBLES, KAKAO_QUICK_REPLIES, KAKAO_LABEL = 3, 10, 14
 KAKAO_CARD_BUTTONS, KAKAO_LIST_ITEMS, KAKAO_CAROUSEL = 3, 5, 10
+# rich formats (chatbot-widget docs/rich-formats-plan.md §1-2); "in" = inside a carousel
+KAKAO_HORIZONTAL_BUTTONS, KAKAO_LIST_ITEMS_IN, KAKAO_LIST_CAROUSEL = 2, 4, 5
+KAKAO_ALT_TEXT = 50
+KAKAO_TEXT_CARD = (50, 400, 128)  # title, description, description in a carousel
+KAKAO_BASIC_CARD = (50, 230)  # title, description
+KAKAO_COMMERCE_CARD = (30, 40)  # title, description
+KAKAO_ITEM_LIST, KAKAO_ITEM_LIST_IN = 10, 5
+KAKAO_ITEM_LABEL, KAKAO_ITEM_SUMMARY, KAKAO_ITEM_PROFILE = 6, 14, 15  # row/summary title, summary value, profile
+KAKAO_ITEM_TEXT, KAKAO_ITEM_TEXT_IN = 200, 100  # title + description
 LOOSE_PLACEHOLDER = re.compile(r"\{\{.*?\}\}")
 
 
@@ -319,15 +335,84 @@ def _response_problems(bot: BotDefinition) -> tuple[list[str], list[str]]:
             b.label for b in r.buttons() if len(b.label) > KAKAO_LABEL]
         if long:
             warnings.append(f"{where}: labels longer than {KAKAO_LABEL} characters are cut on Kakao: {long}")
-        cards = ([r.basic_card] if r.basic_card else []) + (r.carousel.items if r.carousel else [])
-        if any(len(c.buttons) > KAKAO_CARD_BUTTONS for c in cards) or (
-                r.list_card is not None and len(r.list_card.buttons) > KAKAO_CARD_BUTTONS):
+        cards = r.cards()
+        if any(len(c.buttons) > KAKAO_CARD_BUTTONS for c in cards if _button_layout(c) == "vertical"):
             warnings.append(f"{where}: a card has more than {KAKAO_CARD_BUTTONS} buttons (Kakao's limit)")
+        if any(len(c.buttons) > KAKAO_HORIZONTAL_BUTTONS for c in cards if _button_layout(c) == "horizontal"):
+            warnings.append(f"{where}: a card with horizontal buttons has more than {KAKAO_HORIZONTAL_BUTTONS} "
+                            "buttons (Kakao's limit)")
         if r.list_card is not None and len(r.list_card.items) > KAKAO_LIST_ITEMS:
             warnings.append(f"{where}: {len(r.list_card.items)} list items; Kakao shows at most {KAKAO_LIST_ITEMS}")
-        if r.carousel is not None and len(r.carousel.items) > KAKAO_CAROUSEL:
-            warnings.append(f"{where}: {len(r.carousel.items)} carousel cards; Kakao shows at most {KAKAO_CAROUSEL}")
+        if r.carousel is not None:
+            most = KAKAO_LIST_CAROUSEL if r.carousel.type == "list_card" else KAKAO_CAROUSEL
+            if len(r.carousel.items) > most:
+                warnings.append(f"{where}: {len(r.carousel.items)} carousel cards; Kakao shows at most {most}")
+        for i, card in enumerate(cards):
+            at = f"{where}: carousel card {i + 1}" if r.carousel is not None else where
+            warnings += [f"{at}: {w}" for w in _card_limits(card, r.carousel is not None)]
+        warnings += [f"{where}: {w}" for w in _alt_text_limits(r)]
     return errors, warnings
+
+
+def _button_layout(card: Card) -> str:
+    """How a client lays out the card's buttons: button_layout, else horizontal under a fixed-ratio thumbnail."""
+    if card.button_layout is not None:
+        return card.button_layout
+    thumbnail = (card.thumbnail if isinstance(card, (BasicCard, ItemCard))
+                 else card.thumbnails[0] if isinstance(card, CommerceCard) else None)
+    return "horizontal" if thumbnail is not None and thumbnail.fixed_ratio else "vertical"
+
+
+def _too_long(what: str, text: str | None, most: int) -> list[str]:
+    if text is None or len(text) <= most:
+        return []
+    return [f"{what} is {len(text)} characters; Kakao shows at most {most}"]
+
+
+def _card_limits(card: Card, in_carousel: bool) -> list[str]:
+    """Kakao's text and list limits for one card (warnings)."""
+    out: list[str] = []
+    match card:
+        case TextCard():
+            title, description, description_in = KAKAO_TEXT_CARD
+            out += _too_long("text_card title", card.title, title)
+            out += _too_long("text_card description", card.description, description_in if in_carousel else description)
+        case BasicCard():
+            out += _too_long("basic_card title", card.title, KAKAO_BASIC_CARD[0])
+            out += _too_long("basic_card description", card.description, KAKAO_BASIC_CARD[1])
+        case CommerceCard():
+            out += _too_long("commerce_card title", card.title, KAKAO_COMMERCE_CARD[0])
+            out += _too_long("commerce_card description", card.description, KAKAO_COMMERCE_CARD[1])
+        case ListCard():
+            if in_carousel and len(card.items) > KAKAO_LIST_ITEMS_IN:
+                out.append(f"{len(card.items)} list items; Kakao shows at most {KAKAO_LIST_ITEMS_IN} in a carousel")
+        case ItemCard():
+            most = KAKAO_ITEM_LIST_IN if in_carousel else KAKAO_ITEM_LIST
+            if len(card.item_list) > most:
+                out.append(f"{len(card.item_list)} item_list rows; Kakao shows at most {most}"
+                           + (" in a carousel" if in_carousel else ""))
+            for row in card.item_list:
+                out += _too_long(f"item_list title {row.title!r}", row.title, KAKAO_ITEM_LABEL)
+            if card.item_list_summary is not None:
+                out += _too_long("item_list_summary title", card.item_list_summary.title, KAKAO_ITEM_LABEL)
+                out += _too_long("item_list_summary description", card.item_list_summary.description,
+                                 KAKAO_ITEM_SUMMARY)
+            if card.profile is not None:
+                out += _too_long("item_card profile title", card.profile.title, KAKAO_ITEM_PROFILE)
+            text = (card.title or "") + (card.description or "")
+            out += _too_long("item_card title + description", text or None,
+                             KAKAO_ITEM_TEXT_IN if in_carousel else KAKAO_ITEM_TEXT)
+    return out
+
+
+def _alt_text_limits(r: Response) -> list[str]:
+    """Every alt_text (image, thumbnails) within Kakao's 50 characters."""
+    alts = [r.simple_image.alt_text] if r.simple_image is not None else []
+    for card in r.cards():
+        thumbnails = (card.thumbnails if isinstance(card, CommerceCard)
+                      else [card.thumbnail] if isinstance(card, (BasicCard, ItemCard)) and card.thumbnail else [])
+        alts += [t.alt_text for t in thumbnails if t.alt_text is not None]
+    return [w for alt in alts for w in _too_long(f"alt_text {alt[:20]!r}", alt, KAKAO_ALT_TEXT)]
 
 
 def _paths_of(texts: Iterable[str]) -> set[str]:
