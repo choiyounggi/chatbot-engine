@@ -384,6 +384,21 @@
       "BasicCard": {
         "additionalProperties": false,
         "properties": {
+          "button_layout": {
+            "anyOf": [
+              {
+                "enum": [
+                  "vertical",
+                  "horizontal"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Button Layout"
+          },
           "buttons": {
             "items": {
               "$ref": "#/components/schemas/Button"
@@ -884,18 +899,51 @@
       },
       "Carousel": {
         "additionalProperties": false,
+        "description": "Cards of one kind side by side; a header (not for text_card or list_card) comes first.",
         "properties": {
+          "header": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CarouselHeader"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "items": {
             "items": {
-              "$ref": "#/components/schemas/BasicCard"
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/BasicCard"
+                },
+                {
+                  "$ref": "#/components/schemas/TextCard"
+                },
+                {
+                  "$ref": "#/components/schemas/CommerceCard"
+                },
+                {
+                  "$ref": "#/components/schemas/ListCard"
+                },
+                {
+                  "$ref": "#/components/schemas/ItemCard"
+                }
+              ]
             },
             "minItems": 1,
             "title": "Items",
             "type": "array"
           },
           "type": {
-            "const": "basic_card",
             "default": "basic_card",
+            "enum": [
+              "basic_card",
+              "text_card",
+              "commerce_card",
+              "list_card",
+              "item_card"
+            ],
             "title": "Type",
             "type": "string"
           }
@@ -904,6 +952,29 @@
           "items"
         ],
         "title": "Carousel",
+        "type": "object"
+      },
+      "CarouselHeader": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "thumbnail": {
+            "$ref": "#/components/schemas/HeaderThumbnail"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "description",
+          "thumbnail"
+        ],
+        "title": "CarouselHeader",
         "type": "object"
       },
       "ChangeOut": {
@@ -983,6 +1054,133 @@
           "collect"
         ],
         "title": "CollectStep",
+        "type": "object"
+      },
+      "CommerceCard": {
+        "additionalProperties": false,
+        "description": "Final price: discounted_price, else price - discount, else price.",
+        "properties": {
+          "button_layout": {
+            "anyOf": [
+              {
+                "enum": [
+                  "vertical",
+                  "horizontal"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Button Layout"
+          },
+          "buttons": {
+            "items": {
+              "$ref": "#/components/schemas/Button"
+            },
+            "title": "Buttons",
+            "type": "array"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "const": "won",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "discount": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discount"
+          },
+          "discount_rate": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discount Rate"
+          },
+          "discounted_price": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discounted Price"
+          },
+          "price": {
+            "minimum": 0.0,
+            "title": "Price",
+            "type": "integer"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Profile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "thumbnails": {
+            "items": {
+              "$ref": "#/components/schemas/Thumbnail"
+            },
+            "title": "Thumbnails",
+            "type": "array"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "price",
+          "thumbnails"
+        ],
+        "title": "CommerceCard",
         "type": "object"
       },
       "DeployIn": {
@@ -1315,6 +1513,56 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "HeaderThumbnail": {
+        "additionalProperties": false,
+        "properties": {
+          "image_url": {
+            "title": "Image Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "image_url"
+        ],
+        "title": "HeaderThumbnail",
+        "type": "object"
+      },
+      "ImageTitle": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Url"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "ImageTitle",
+        "type": "object"
+      },
       "Intent": {
         "additionalProperties": false,
         "properties": {
@@ -1341,6 +1589,216 @@
           "examples"
         ],
         "title": "Intent",
+        "type": "object"
+      },
+      "ItemCard": {
+        "additionalProperties": false,
+        "properties": {
+          "button_layout": {
+            "anyOf": [
+              {
+                "enum": [
+                  "vertical",
+                  "horizontal"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Button Layout"
+          },
+          "buttons": {
+            "items": {
+              "$ref": "#/components/schemas/Button"
+            },
+            "title": "Buttons",
+            "type": "array"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "head": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ItemHead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "image_title": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImageTitle"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "item_list": {
+            "items": {
+              "$ref": "#/components/schemas/ItemRow"
+            },
+            "minItems": 1,
+            "title": "Item List",
+            "type": "array"
+          },
+          "item_list_alignment": {
+            "anyOf": [
+              {
+                "enum": [
+                  "left",
+                  "right"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item List Alignment"
+          },
+          "item_list_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ItemRow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ItemProfile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "thumbnail": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Thumbnail"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "item_list"
+        ],
+        "title": "ItemCard",
+        "type": "object"
+      },
+      "ItemHead": {
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "ItemHead",
+        "type": "object"
+      },
+      "ItemProfile": {
+        "additionalProperties": false,
+        "properties": {
+          "height": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height"
+          },
+          "image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Url"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "ItemProfile",
+        "type": "object"
+      },
+      "ItemRow": {
+        "additionalProperties": false,
+        "description": "One line of an item card: title (the label column) and description (the value).",
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "description"
+        ],
+        "title": "ItemRow",
         "type": "object"
       },
       "JobOut": {
@@ -1900,21 +2358,63 @@
       },
       "Link": {
         "additionalProperties": false,
+        "description": "Where a thumbnail or list item leads; a client picks web, then mobile or pc for its device.",
         "properties": {
+          "mobile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mobile"
+          },
+          "pc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pc"
+          },
           "web": {
-            "title": "Web",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Web"
           }
         },
-        "required": [
-          "web"
-        ],
         "title": "Link",
         "type": "object"
       },
       "ListCard": {
         "additionalProperties": false,
         "properties": {
+          "button_layout": {
+            "anyOf": [
+              {
+                "enum": [
+                  "vertical",
+                  "horizontal"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Button Layout"
+          },
           "buttons": {
             "items": {
               "$ref": "#/components/schemas/Button"
@@ -1958,7 +2458,34 @@
       },
       "ListItem": {
         "additionalProperties": false,
+        "description": "Pressing an item opens its link, says message_text (action \"message\") or starts block_id (action\n\"block\", saying the item's title); at most one of these.",
         "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "enum": [
+                  "message",
+                  "block"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
+          "block_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Block Id"
+          },
           "description": {
             "anyOf": [
               {
@@ -1990,6 +2517,17 @@
                 "type": "null"
               }
             ]
+          },
+          "message_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Text"
           },
           "title": {
             "minLength": 1,
@@ -2221,6 +2759,26 @@
               }
             ]
           },
+          "commerce_card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CommerceCard"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "item_card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ItemCard"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "list_card": {
             "anyOf": [
               {
@@ -2263,6 +2821,16 @@
             "title": "Text",
             "type": "string"
           },
+          "text_card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextCard"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "type": {
             "default": "text",
             "enum": [
@@ -2270,7 +2838,10 @@
               "simple_image",
               "basic_card",
               "list_card",
-              "carousel"
+              "carousel",
+              "text_card",
+              "commerce_card",
+              "item_card"
             ],
             "title": "Type",
             "type": "string"
@@ -2404,6 +2975,31 @@
           "entities"
         ],
         "title": "ParseOut",
+        "type": "object"
+      },
+      "Profile": {
+        "additionalProperties": false,
+        "properties": {
+          "image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Url"
+          },
+          "nickname": {
+            "title": "Nickname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "nickname"
+        ],
+        "title": "Profile",
         "type": "object"
       },
       "ProposalOut": {
@@ -2604,6 +3200,26 @@
               }
             ]
           },
+          "commerce_card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CommerceCard"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "item_card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ItemCard"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "list_card": {
             "anyOf": [
               {
@@ -2648,6 +3264,16 @@
               }
             ],
             "title": "Text"
+          },
+          "text_card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextCard"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "variants": {
             "anyOf": [
@@ -3318,6 +3944,57 @@
         "title": "TestTurnOut",
         "type": "object"
       },
+      "TextCard": {
+        "additionalProperties": false,
+        "properties": {
+          "button_layout": {
+            "anyOf": [
+              {
+                "enum": [
+                  "vertical",
+                  "horizontal"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Button Layout"
+          },
+          "buttons": {
+            "items": {
+              "$ref": "#/components/schemas/Button"
+            },
+            "title": "Buttons",
+            "type": "array"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "title": "TextCard",
+        "type": "object"
+      },
       "Thumbnail": {
         "additionalProperties": false,
         "properties": {
@@ -3337,6 +4014,18 @@
             "title": "Fixed Ratio",
             "type": "boolean"
           },
+          "height": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height"
+          },
           "image_url": {
             "title": "Image Url",
             "type": "string"
@@ -3350,6 +4039,18 @@
                 "type": "null"
               }
             ]
+          },
+          "width": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width"
           }
         },
         "required": [

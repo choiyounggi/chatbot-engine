@@ -11,7 +11,8 @@ import re
 import urllib.parse
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic_core import ErrorDetails, InitErrorDetails
 
 ID = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$", max_length=64)]
 # {{ path }} or {{ path|은 }} (a Korean particle chosen by the value's final consonant, see bot/josa.py)
@@ -148,13 +149,35 @@ def _url(v: str | None, what: str) -> str | None:
     return v
 
 
-class Link(Model):
-    web: str
+def _nonblank(v: str) -> str:
+    if not v.strip():
+        raise ValueError("must not be empty")
+    return v
 
-    @field_validator("web")
-    @classmethod
-    def _web(cls, v: str) -> str:
-        return _url(v, "link.web") or v
+
+def _address(v: str) -> str:
+    return _url(v, "an address") or v
+
+
+Text = Annotated[str, AfterValidator(_nonblank)]  # a required string that is not empty or blank
+Url = Annotated[str, AfterValidator(_address)]  # http(s) or a {{ template }}
+Size = Annotated[int, Field(gt=0, strict=True)]  # image width/height in pixels
+Amount = Annotated[int, Field(ge=0, strict=True)]  # a price in won
+ButtonLayout = Literal["vertical", "horizontal"]  # unset: horizontal when the thumbnail has fixed_ratio
+
+
+class Link(Model):
+    """Where a thumbnail or list item leads; a client picks web, then mobile or pc for its device."""
+
+    web: Url | None = None
+    pc: Url | None = None
+    mobile: Url | None = None
+
+    @model_validator(mode="after")
+    def _any(self) -> Link:
+        if self.web is None and self.pc is None and self.mobile is None:
+            raise ValueError("a link needs 'web', 'pc' or 'mobile'")
+        return self
 
 
 class Thumbnail(Model):
@@ -162,6 +185,8 @@ class Thumbnail(Model):
     alt_text: str | None = None
     link: Link | None = None
     fixed_ratio: bool = False
+    width: Size | None = None  # item_card: a 2:1 width/height shows the thumbnail 2:1, otherwise 1:1
+    height: Size | None = None
 
     @field_validator("image_url")
     @classmethod
@@ -233,6 +258,7 @@ class BasicCard(Model):
     description: str | None = None
     thumbnail: Thumbnail | None = None
     buttons: list[Button] = Field(default_factory=list)
+    button_layout: ButtonLayout | None = None
 
     @model_validator(mode="after")
     def _has_content(self) -> BasicCard:
@@ -244,15 +270,32 @@ class BasicCard(Model):
 
 
 class ListItem(Model):
+    """Pressing an item opens its link, says message_text (action "message") or starts block_id (action
+    "block", saying the item's title); at most one of these."""
+
     title: str = Field(min_length=1)
     description: str | None = None
     image_url: str | None = None
     link: Link | None = None
+    action: Literal["message", "block"] | None = None
+    message_text: Text | None = None
+    block_id: str | None = None  # scenario ID
 
     @field_validator("image_url")
     @classmethod
     def _image(cls, v: str | None) -> str | None:
         return _url(v, "image_url")
+
+    @model_validator(mode="after")
+    def _one_way_to_press(self) -> ListItem:
+        if self.action is None:
+            if self.message_text is not None or self.block_id is not None:
+                raise ValueError("a list item without an action takes no message_text or block_id")
+            return self
+        if self.link is not None:
+            raise ValueError("a list item has a link or an action, not both")
+        _check_action(self.action, {"message": self.message_text, "block": self.block_id}, "list item")
+        return self
 
 
 class ListHeader(Model):
@@ -263,15 +306,168 @@ class ListCard(Model):
     header: ListHeader
     items: list[ListItem] = Field(min_length=1)
     buttons: list[Button] = Field(default_factory=list)
+    button_layout: ButtonLayout | None = None
+
+
+class TextCard(Model):
+    title: Text | None = None
+    description: Text | None = None
+    buttons: list[Button] = Field(default_factory=list)
+    button_layout: ButtonLayout | None = None
+
+    @model_validator(mode="after")
+    def _has_text(self) -> TextCard:
+        if self.title is None and self.description is None:
+            raise ValueError("a text card needs a title or a description")
+        return self
+
+
+class Profile(Model):
+    nickname: Text
+    image_url: Url | None = None
+
+
+class CommerceCard(Model):
+    """Final price: discounted_price, else price - discount, else price."""
+
+    title: Text | None = None
+    description: Text | None = None
+    price: Amount
+    currency: Literal["won"] | None = None  # Kakao supports won only
+    discount: Amount | None = None
+    discount_rate: Annotated[int, Field(ge=0, le=100, strict=True)] | None = None  # percent
+    discounted_price: Amount | None = None
+    thumbnails: list[Thumbnail]  # exactly one
+    profile: Profile | None = None
+    buttons: list[Button] = Field(default_factory=list)
+    button_layout: ButtonLayout | None = None
+
+    @model_validator(mode="after")
+    def _rules(self) -> CommerceCard:
+        if len(self.thumbnails) != 1:
+            raise ValueError(f"a commerce card needs exactly one thumbnail, got {len(self.thumbnails)}")
+        if self.discount_rate is not None and self.discounted_price is None:
+            raise ValueError("a commerce card with discount_rate needs discounted_price")
+        return self
+
+
+class ItemHead(Model):
+    title: Text
+
+
+class ItemProfile(Model):
+    title: Text
+    image_url: Url | None = None
+    width: Size | None = None
+    height: Size | None = None
+
+
+class ImageTitle(Model):
+    title: Text
+    description: Text | None = None
+    image_url: Url | None = None
+
+
+class ItemRow(Model):
+    """One line of an item card: title (the label column) and description (the value)."""
+
+    title: Text
+    description: Text
+
+
+class ItemCard(Model):
+    thumbnail: Thumbnail | None = None
+    head: ItemHead | None = None
+    profile: ItemProfile | None = None
+    image_title: ImageTitle | None = None
+    item_list: list[ItemRow] = Field(min_length=1)
+    item_list_alignment: Literal["left", "right"] | None = None
+    item_list_summary: ItemRow | None = None
+    title: Text | None = None
+    description: Text | None = None
+    buttons: list[Button] = Field(default_factory=list)
+    button_layout: ButtonLayout | None = None
+
+    @model_validator(mode="after")
+    def _rules(self) -> ItemCard:
+        if self.description is not None and self.title is None:
+            raise ValueError("an item card with a description needs a title")
+        if self.head is not None and self.profile is not None:
+            raise ValueError("an item card has a head or a profile, not both")
+        return self
+
+
+Card = BasicCard | TextCard | CommerceCard | ListCard | ItemCard
+CAROUSEL_CARDS: dict[str, type[Card]] = {
+    "basic_card": BasicCard, "text_card": TextCard, "commerce_card": CommerceCard,
+    "list_card": ListCard, "item_card": ItemCard,
+}
+# item_card carousel: each of these is set on every card or on none
+ITEM_CAROUSEL_PARTS = ("thumbnail", "head", "profile", "image_title")
+
+
+def _moved(error: ErrorDetails, prefix: tuple[str | int, ...]) -> InitErrorDetails:
+    """A nested model's validation error, placed under `prefix`."""
+    moved = InitErrorDetails(type=error["type"], loc=(*prefix, *error["loc"]), input=error["input"])
+    if "ctx" in error:
+        moved["ctx"] = error["ctx"]
+    return moved
+
+
+class HeaderThumbnail(Model):
+    image_url: Url
+
+
+class CarouselHeader(Model):
+    title: Text
+    description: Text
+    thumbnail: HeaderThumbnail
 
 
 class Carousel(Model):
-    type: Literal["basic_card"] = "basic_card"
-    items: list[BasicCard] = Field(min_length=1)
+    """Cards of one kind side by side; a header (not for text_card or list_card) comes first."""
+
+    type: Literal["basic_card", "text_card", "commerce_card", "list_card", "item_card"] = "basic_card"
+    items: list[Card] = Field(min_length=1)
+    header: CarouselHeader | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _items_of_type(cls, data: Any) -> Any:
+        """Read every item as the carousel type's card, so a field of another kind is an error."""
+        if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+            return data
+        kind = data.get("type", "basic_card")
+        model = CAROUSEL_CARDS.get(kind) if isinstance(kind, str) else None
+        if model is None:
+            return data  # the type's own error is reported
+        items: list[Any] = []
+        for i, item in enumerate(data["items"]):
+            if isinstance(item, BaseModel):
+                if not isinstance(item, model):
+                    raise ValueError(f"a {kind} carousel cannot hold a {type(item).__name__}")
+                items.append(item)
+                continue
+            try:
+                items.append(model.model_validate(item))
+            except ValidationError as exc:  # keep each error's place inside the item
+                raise ValidationError.from_exception_data(cls.__name__, [_moved(e, ("items", i)) for e in exc.errors()]
+                                                          ) from None
+        return {**data, "items": items}
+
+    @model_validator(mode="after")
+    def _rules(self) -> Carousel:
+        if self.header is not None and self.type in ("text_card", "list_card"):
+            raise ValueError(f"a {self.type} carousel cannot have a header")
+        if self.type == "item_card":
+            for part in ITEM_CAROUSEL_PARTS:
+                if len({getattr(card, part) is None for card in self.items}) > 1:
+                    raise ValueError(f"in an item_card carousel, every card or none has {part!r}")
+        return self
 
 
-RichBody = SimpleImage | BasicCard | ListCard | Carousel
-RICH_KINDS = ("simple_image", "basic_card", "list_card", "carousel")
+RichBody = SimpleImage | BasicCard | ListCard | Carousel | TextCard | CommerceCard | ItemCard
+RICH_KINDS = ("simple_image", "basic_card", "list_card", "carousel", "text_card", "commerce_card", "item_card")
 
 
 class Response(Model):
@@ -283,6 +479,9 @@ class Response(Model):
     basic_card: BasicCard | None = None
     list_card: ListCard | None = None
     carousel: Carousel | None = None
+    text_card: TextCard | None = None
+    commerce_card: CommerceCard | None = None
+    item_card: ItemCard | None = None
     quick_replies: list[str | QuickReply] = Field(default_factory=list)  # a plain string sends itself
 
     @model_validator(mode="after")
@@ -305,7 +504,7 @@ class Response(Model):
 
     @property
     def rich(self) -> RichBody | None:
-        return self.simple_image or self.basic_card or self.list_card or self.carousel
+        return next((b for b in (getattr(self, k) for k in RICH_KINDS) if b is not None), None)
 
     def bodies(self) -> list[str]:
         """The text bodies (one is said); empty for a rich response."""
@@ -314,13 +513,21 @@ class Response(Model):
     def replies(self) -> list[QuickReply]:
         return [QuickReply(label=q) if isinstance(q, str) else q for q in self.quick_replies]
 
+    def cards(self) -> list[Card]:
+        """Every card: the body card, or each card of a carousel."""
+        if self.carousel is not None:
+            return list(self.carousel.items)
+        cards = (self.basic_card, self.text_card, self.commerce_card, self.list_card, self.item_card)
+        return [c for c in cards if c is not None]
+
     def buttons(self) -> list[Button]:
-        cards = ([self.basic_card] if self.basic_card else []) + (self.carousel.items if self.carousel else [])
-        return [b for c in cards for b in c.buttons] + (self.list_card.buttons if self.list_card else [])
+        return [b for c in self.cards() for b in c.buttons]
 
     def block_targets(self) -> set[str]:
-        """Scenario IDs this response offers to start directly (quick replies and buttons)."""
-        targets = [q.block_id for q in self.replies()] + [b.block_id for b in self.buttons()]
+        """Scenario IDs this response offers to start directly (quick replies, buttons and list items)."""
+        items = [i for c in self.cards() if isinstance(c, ListCard) for i in c.items]
+        targets = ([q.block_id for q in self.replies()] + [b.block_id for b in self.buttons()]
+                   + [i.block_id for i in items])
         return {t for t in targets if t is not None}
 
     def texts(self, replies: bool = True) -> list[str]:
@@ -334,11 +541,15 @@ class Response(Model):
         return out
 
 
+# keys whose values are choices, not text (never a {{ template }})
+NOT_TEXT = frozenset({"action", "type", "button_layout", "item_list_alignment", "currency"})
+
+
 def _strings(value: Any) -> list[str]:
     if isinstance(value, str):
         return [value]
     if isinstance(value, dict):
-        return [s for k, v in value.items() if k not in ("action", "type") for s in _strings(v)]
+        return [s for k, v in value.items() if k not in NOT_TEXT for s in _strings(v)]
     if isinstance(value, list):
         return [s for v in value for s in _strings(v)]
     return []

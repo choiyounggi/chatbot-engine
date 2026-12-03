@@ -40,7 +40,16 @@ from chatcore.actions.builtin import KST
 from chatcore.analytics import ACTIVITY_TYPES, MAX_DAYS, SESSION_GAP, compute_report, start_of
 from chatcore.bot.loader import BotError, document_version
 from chatcore.bot.repository import RevisionConflict, VersionNotFound
-from chatcore.bot.schema import BasicCard, BotDocument, Carousel, ListCard, SimpleImage
+from chatcore.bot.schema import (
+    BasicCard,
+    BotDocument,
+    Carousel,
+    CommerceCard,
+    ItemCard,
+    ListCard,
+    SimpleImage,
+    TextCard,
+)
 from chatcore.dialogue.state import fold
 from chatcore.dialogue.turn import MAX_INPUT_CHARS, TurnResult, UnknownBlock
 from chatcore.generation import GENERATION_DEPTH, LLM_TIMEOUT, GenerationError, Generator, LlmClient, LlmConfig
@@ -109,11 +118,15 @@ class MessageOut(BaseModel):
     response: str
     text: str  # the text; for a rich message a plain-text summary
     quick_replies: list[str]  # labels (quick_reply_items has their actions)
-    type: Literal["text", "simple_image", "basic_card", "list_card", "carousel"] = "text"
+    type: Literal["text", "simple_image", "basic_card", "list_card", "carousel", "text_card", "commerce_card",
+                  "item_card"] = "text"
     simple_image: SimpleImage | None = None
     basic_card: BasicCard | None = None
     list_card: ListCard | None = None
     carousel: Carousel | None = None
+    text_card: TextCard | None = None
+    commerce_card: CommerceCard | None = None
+    item_card: ItemCard | None = None
     quick_reply_items: list[QuickReplyOut] = Field(default_factory=list)
 
 

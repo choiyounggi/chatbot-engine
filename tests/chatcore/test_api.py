@@ -65,7 +65,8 @@ def test_conversation_over_http(client):
     second = say(client, "부산").json()
     assert second["messages"] == [{"response": "weather_report", "text": "부산은 지금 맑음이에요.", "quick_replies": [],
                                    "type": "text", "simple_image": None, "basic_card": None, "list_card": None,
-                                   "carousel": None, "quick_reply_items": []}]
+                                   "carousel": None, "text_card": None, "commerce_card": None, "item_card": None,
+                                   "quick_reply_items": []}]
     assert second["nlu"] is None
 
 
