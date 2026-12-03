@@ -23,13 +23,16 @@ from chatcore.bot.schema import (
     BasicCard,
     BotDefinition,
     Carousel,
+    CommerceCard,
     DictionaryEntity,
+    ItemCard,
     ListCard,
     QuickReply,
     RegexEntity,
     Response,
     RichBody,
     SimpleImage,
+    TextCard,
 )
 from chatcore.dialogue.commands import SlotValue
 from chatcore.nlu import sysentities
@@ -168,9 +171,13 @@ def render_response(response_id: str, response: Response, context: Mapping[str, 
     return BotMessage(response_id, summary(rendered), replies, rendered, response.kind)
 
 
+# choices and IDs, never templates (prices and sizes are numbers and are left alone too)
+NOT_RENDERED = frozenset({"action", "type", "block_id", "button_layout", "item_list_alignment", "currency"})
+
+
 def _render_all(value: Any, context: Mapping[str, Any], key: str = "") -> Any:
     if isinstance(value, str):
-        return value if key in ("action", "type", "block_id") else render(value, context)
+        return value if key in NOT_RENDERED else render(value, context)
     if isinstance(value, dict):
         return {k: _render_all(v, context, k) for k, v in value.items()}
     if isinstance(value, list):
@@ -190,6 +197,19 @@ def summary(body: RichBody) -> str:
             return "\n".join([header.title, *(f"- {i.title}" for i in items)])
         case Carousel(items=cards):
             return "\n\n".join(summary(c) for c in cards)
+        case TextCard(title=title, description=description):
+            return "\n".join(p for p in (title, description) if p)
+        case CommerceCard(title=title):
+            return "\n".join([*([title] if title else []), f"{final_price(body):,}원"])
+        case ItemCard(title=title, description=description, item_list=rows):
+            return "\n".join([*(p for p in (title, description) if p), *(f"{r.title}: {r.description}" for r in rows)])
+
+
+def final_price(card: CommerceCard) -> int:
+    """What the buyer pays: discounted_price, else price minus discount, else price."""
+    if card.discounted_price is not None:
+        return card.discounted_price
+    return card.price - card.discount if card.discount else card.price
 
 
 # ---------------------------------------------------------------- actions
