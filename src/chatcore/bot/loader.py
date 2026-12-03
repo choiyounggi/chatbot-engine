@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -37,7 +38,14 @@ from chatcore.bot.schema import (
     Response,
     TextCard,
 )
-from chatcore.dialogue.values import SlotValueError, normalize_slot
+from chatcore.dialogue.values import (
+    MissingVariable,
+    RenderError,
+    SlotValueError,
+    normalize_slot,
+    render,
+    render_response,
+)
 
 MIN_EXAMPLES = 5
 # Kakao channel limits: warnings only, the engine itself serves any channel
@@ -46,6 +54,7 @@ KAKAO_CARD_BUTTONS, KAKAO_LIST_ITEMS, KAKAO_CAROUSEL = 3, 5, 10
 # rich formats (chatbot-widget docs/rich-formats-plan.md §1-2); "in" = inside a carousel
 KAKAO_HORIZONTAL_BUTTONS, KAKAO_LIST_ITEMS_IN, KAKAO_LIST_CAROUSEL = 2, 4, 5
 KAKAO_ALT_TEXT = 50
+SUGGESTIONS = 3  # 답안 추천형: at most this many suggestion buttons (knowledge.compose)
 KAKAO_TEXT_CARD = (50, 400, 128)  # title, description, description in a carousel
 KAKAO_BASIC_CARD = (50, 230)  # title, description
 KAKAO_COMMERCE_CARD = (30, 40)  # title, description
@@ -204,6 +213,7 @@ def validate(bot: BotDefinition, actions: Iterable[str] | None = None) -> Report
     response_errors, response_warnings = _response_problems(bot)
     errors += response_errors
     warnings += response_warnings
+    warnings += _knowledge_response_warnings(bot)
 
     triggered: dict[str, str] = {}
     for sid, sc in bot.scenarios.items():
@@ -419,9 +429,70 @@ def _paths_of(texts: Iterable[str]) -> set[str]:
     return {m.group(1) for t in texts for m in PLACEHOLDER.finditer(t)}
 
 
+# what the knowledge base's own answer gives the bot's `knowledge` response (E-L)
+KNOWLEDGE_FIELDS = frozenset(f"results.knowledge.{f}" for f in ("found", "answer", "title", "source"))
+
+
+def _blocks_say(bot: BotDefinition, response_id: str) -> bool:
+    """Whether a block says this response (a respond step, a slot's question or failed check, on_error)."""
+    for sc in bot.scenarios.values():
+        if sc.on_error == response_id or any(isinstance(s, RespondStep) and s.respond == response_id
+                                             for s in sc.steps):
+            return True
+        if any(slot.ask == response_id or (slot.validation is not None and slot.validation.fail == response_id)
+               for slot in sc.slots.values()):
+            return True
+    return False
+
+
+def _knowledge_response_warnings(bot: BotDefinition) -> list[str]:
+    """The `knowledge` response as the knowledge base's own answer (E-L). Only warnings: a stored bot that
+    used the id for a block reply must still load, and an answer that cannot be made is sent as plain text."""
+    response = bot.responses.get("knowledge")
+    if response is None:
+        return []
+    where = "response 'knowledge'"
+    warnings = []
+    other = sorted(_paths_of(response.texts()) - KNOWLEDGE_FIELDS)
+    if other:
+        fields = ", ".join(sorted(KNOWLEDGE_FIELDS))
+        shown = ", ".join(f"{{{{ {p} }}}}" for p in other)
+        warnings.append(f"{where}: the id 'knowledge' is the format of the knowledge base's own answer, which "
+                        f"fills only {fields}; with {shown} that answer is sent as plain text. If this is a "
+                        "block reply, rename the response")
+    elif _breaks_without_source(response):
+        warnings.append(f"{where}: a field that must not be empty shows only {{{{ results.knowledge.source }}}}, "
+                        "which is empty for FAQ answers, so they are sent as plain text")
+    replies = len(response.replies())
+    if replies + SUGGESTIONS > KAKAO_QUICK_REPLIES:
+        warnings.append(f"{where}: {replies} quick replies + up to {SUGGESTIONS} suggestion buttons (답안 추천형) "
+                        f"is more than Kakao shows ({KAKAO_QUICK_REPLIES})")
+    return warnings
+
+
+def _breaks_without_source(response: Response) -> bool:
+    """Whether the response can be made with every knowledge field filled, but not with an empty source."""
+
+    def made(source: str) -> bool:
+        found = {"found": "yes", "answer": "답", "title": "제목", "source": source}
+        context = {"results": {"knowledge": found}}
+        try:
+            if response.rich is not None:
+                render_response("knowledge", response, context, random.Random(0))
+            elif any(not render(body, context).strip() for body in response.bodies()):
+                return False
+        except (MissingVariable, RenderError):
+            return False
+        return True
+
+    return made("출처") and not made("")
+
+
 def _template_errors(bot: BotDefinition) -> list[str]:
     """Every {{ path }} must be slots.<declared slot> or results.<used action>.<field>;
-    engine-level responses take no variables (they are rendered outside scenarios)."""
+    engine-level responses take no variables (they are rendered outside scenarios). The `knowledge`
+    response is also the knowledge base's own answer, which fills KNOWLEDGE_FIELDS: they need no action
+    unless a block says that response too (then some block must run the `knowledge` action, as before)."""
     slots = {name for sc in bot.scenarios.values() for name in sc.slots}
     actions = {s.action for sc in bot.scenarios.values() for s in sc.steps if isinstance(s, ActionStep)}
 
@@ -451,6 +522,8 @@ def _template_errors(bot: BotDefinition) -> list[str]:
         if rid in REQUIRED_RESPONSES and paths:
             errors.append(f"response {rid!r} is rendered by the engine itself; remove variables {sorted(paths)}")
             continue
+        if rid == "knowledge" and not _blocks_say(bot, rid):
+            paths -= KNOWLEDGE_FIELDS  # the knowledge base fills these itself (others: a warning, below)
         errors += [f"response {rid!r}: unknown variable {{{{ {p} }}}}" for p in sorted(paths) if bad(p)]
     for sid, sc in bot.scenarios.items():
         for i, step in enumerate(sc.steps):

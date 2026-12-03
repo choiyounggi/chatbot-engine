@@ -744,6 +744,30 @@ Makefile      setup / check / test / bench / db-up (Phase 3 이후 train / chat 
 - **호환(2026-12-03):** 샘플 봇 버전 해시는 그대로(`2f1942ec91ab`). 골든 대화 32개(49턴, 메시지 49개)를 해싱 임베더로 학습해 origin/main(`f852d25`) 코드와 이 브랜치 코드로 각각 돌려 API 응답 JSON을 비교했다. 49개 모두 `text_card`·`commerce_card`·`item_card: null`이 붙은 것만 다르고 나머지는 같다. 샘플 봇에는 카드가 없어서 E-B 테스트의 예전 카드 응답 6개(그림, 기본 카드 둘, 리스트 카드, 캐러셀 둘)도 렌더링해 비교했다. 다른 것은 새 키가 `null`로 붙은 것뿐(`button_layout`, `width`·`height`, `link.pc`·`mobile`, 리스트 항목 `action`·`message_text`·`block_id`, 캐러셀 `header`)이고 요약 `text`는 같다.
 - **호환 테스트:** 예전 형식만 쓴 문서 하나(그림, 고정 비율·보통 기본 카드, 링크 항목 리스트 카드, `type` 없는 캐러셀)의 요약 글과 경고 6개를 origin/main에서 뽑아 그대로 테스트에 고정했다(`test_a_document_with_every_old_kind_says_and_warns_as_before`).
 
+### 빌더 단계 E-L — 빈 글자 답은 폴백, 지식베이스 자동 답의 응답 형식 (2026-12-03, 영기 요청)
+- **왜:** (F1) 블록이 `knowledge` 액션으로 아무것도 못 찾으면 카드 답은 폴백이 나가는데, 글자 답은 빈 말풍선이 나갔다. 둘이 같게 폴백해야 한다. (F2) 블록이 없을 때 지식베이스가 스스로 답하는 말(답안 추천형 포함)도 블록 답처럼 원하는 형식(카드 등)으로 보내고 싶다. 규격은 E-L/B13 공동 계약(2026-12-03)의 F1·F2이고, 빌더 쪽(B13)은 같은 계약으로 따로 만든다.
+- **F1 — 빈 글자 답은 폴백:** `text`·`variants` 응답에서 고른 글이 렌더링 뒤 비었거나 공백뿐이면, 카드가 성립하지 않을 때와 똑같이 `fallback` 응답을 말한다(`render_response`가 `RenderError`를 내고, 엔진의 기존 경로가 받는다). 모든 글자 답에 적용된다. 고정 글자는 비어 있을 수 없어서(스키마가 막는다) 템플릿이 없는 봇은 그대로다. `variants`는 뽑힌 글만 본다(다른 글이 비어도 뽑히지 않으면 그대로 말한다). 바로연결은 검사하지 않는다(예전처럼 빈 이름도 나간다).
+- **F2 — 지식베이스 자동 답의 형식:** 봇은 id가 `knowledge`인 응답을 둘 수 있다(선택, 필수 응답 아님). 블록이 맞지 않아 지식베이스가 스스로 답하는 턴(`AnswerKnowledge`)에서 이 응답이 있으면, 엔진은 `results.knowledge` = `{found: "yes", answer, title, source}`로 그것을 렌더링한다.
+
+  | 경우 | `answer` | `title`·`source` | 바로연결 |
+  |---|---|---|---|
+  | 즉문즉답형 | 예전에 보내던 답 글(문서면 "출처:" 줄 포함) | 1위 항목의 것(FAQ는 `source`가 빈 글자) | 응답의 바로연결 |
+  | 즉문즉답형 + 생성 답 | LLM이 쓴 답(예전과 같은 글) | 1위 항목의 것(`knowledge` 액션과 같다) | 응답의 바로연결 |
+  | 답안 추천형 | `settings.suggest_text` | 1위 항목의 것 | 응답의 바로연결 **뒤에** 추천 버튼 |
+
+  - 메시지의 응답 id는 그대로 `knowledge`, 턴 기록도 그대로 `rule: "knowledge"`라 분석·학습대기에서 "이해 못 함"이 되지 않는다.
+  - **렌더링이 실패하면**(필수 칸이 빔, 빈 글자, 없는 변수) 예전의 글자 말풍선을 그대로 보낸다. 답은 찾았으므로 폴백은 절대 아니다. 서버 로그에 경고(`bot <id>: the knowledge response could not be made (<이유>)`)를 남긴다.
+  - 추천 버튼 중 이름이 응답의 바로연결과 같은 것은 붙이지 않는다(같은 버튼이 두 번 나오지 않게, 응답의 것이 남는다).
+  - **응답 `knowledge`가 없으면** 예전과 바이트 단위로 같다. `AnswerKnowledge` 명령은 `title`·`source`를 새로 갖지만, 해석기는 응답 `knowledge`가 있는 봇에만 채우고 로그(`commands_received`)에는 빈 값을 쓰지 않으므로 다른 봇의 이벤트 기록도 예전과 같다.
+- **검사:** 응답 `knowledge`의 `results.knowledge.found|answer|title|source`는 지식베이스가 채우므로, 블록이 그 응답을 말하지 않으면 `knowledge` 액션 없이도 쓸 수 있다. 블록이 말하면(`respond`, 파라미터 질문, 검증 실패, `on_error`) 예전 규칙 그대로 어느 블록이 `knowledge` 액션을 돌려야 한다(아니면 `unknown variable {{ results.knowledge.answer }}` 오류). 그 밖의 변수에 대한 오류는 예전과 같다(선언된 slot·쓰이는 액션의 결과면 오류 없음). 새로 생긴 것은 모두 **경고**다(리뷰 1차: 오류로 하면 이미 배포된 봇이 서버 시작·되돌리기 때 다시 검사되어 꺼진다):
+  - 그 밖의 변수(`slots.*`, 다른 액션 결과 등)를 쓰면 `the id 'knowledge' is the format of the knowledge base's own answer … with {{ slots.city }} that answer is sent as plain text. If this is a block reply, rename the response`. 블록 답은 예전처럼 그 변수로 렌더링되고, 자동 답은 글자 말풍선이 된다(테스트로 확인).
+  - 비면 안 되는 칸(글자 답의 글, 카드의 필수·빈 글자 금지 칸 등)이 `{{ results.knowledge.source }}`만 보이면 FAQ 답(출처가 빈 글자)은 늘 글자로 나간다는 경고. 다른 칸은 채우고 출처만 비워 렌더링해 보고 판단한다.
+  - 응답의 바로연결 수 + 추천 버튼 최대 수(`SUGGESTIONS` = 3, `knowledge.compose`가 쓰는 값, `bot/loader.py`로 옮김)가 카카오 한도 10을 넘으면 경고.
+- **호환(2026-12-03):** 샘플 봇 골든 대화 49턴과 지식베이스 질문 7개를 해싱 임베더로, 지식베이스 없음·즉문즉답형·답안 추천형(판단 기준 0.5)·답안 추천형(기준 0.05, 추천 버튼이 나오는 경우) 네 가지로 돌려 origin/main(`d23132a`) 코드와 이 브랜치 코드의 HTTP 응답 224개(모두 200, 메시지 224개)와 `commands_received` 기록 224개를 비교했다(변형 답은 양쪽 모두 seed 0으로 고름). 모두 바이트 단위로 같다(지식베이스 답 16개, 그중 추천 버튼이 붙은 답 8개 포함). origin/main의 HTTP 출력 두 개(즉문즉답, 추천 버튼 셋)는 테스트에 그대로 고정했다(`test_without_a_knowledge_response_the_http_turn_is_byte_identical_to_main`).
+- **알려진 한계:**
+  - 응답 `knowledge`를 블록 답으로 이미 쓰던 봇은 이제 지식베이스 자동 답에도 그 형식이 쓰인다. 다른 변수가 있으면 경고만 나고 자동 답은 글자로 나가므로, 경고대로 응답 이름을 바꾸는 것이 좋다.
+  - `answer`는 보내던 글 그대로라 문서 답에는 "출처:" 줄이 들어 있다. 카드에 `source`를 따로 보이면 출처가 두 번 나온다.
+
 ### 이번 범위에서 뺀 것
 빌더 UI, LLM·RAG, 임베딩 모델 미세조정(SetFit 등), 메신저 연동(카카오 등), 다국어, 사용자 인증·멀티테넌시, 리치 카드형 응답. v1이 돈 뒤에 다시 판단한다.
 

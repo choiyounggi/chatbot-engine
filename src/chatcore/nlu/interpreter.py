@@ -113,7 +113,9 @@ class NluInterpreter:
                     info["knowledge"] = found.to_log()
                 if answer is not None:
                     info["rule_before"], info["rule"] = rule, "knowledge"
-                    commands = [AnswerKnowledge(answer.text, answer.replies, answer.items)]
+                    # title and source only for a bot that shows them (E-L): other bots' logs stay as they were
+                    shown = (answer.title, answer.source) if "knowledge" in bot.responses else ()
+                    commands = [AnswerKnowledge(answer.text, answer.replies, answer.items, *shown)]
         return Interpretation(commands, info)
 
     # ------------------------------------------------------------------

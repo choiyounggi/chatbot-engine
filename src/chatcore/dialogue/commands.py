@@ -67,6 +67,9 @@ class AnswerKnowledge:
     text: str
     replies: tuple[tuple[str, str], ...] = ()  # (button label, the message it sends)
     items: tuple[str, ...] = ()  # knowledge-base entry ids, for logs
+    # the best entry's, for the bot's `knowledge` response (E-L); "" when the bot has none (logs unchanged)
+    title: str = ""
+    source: str = ""
 
 
 Command = (StartScenario | SetSlot | CancelScenario | Restart | Escape | Clarify | RerunScenario | Fallback
@@ -95,8 +98,10 @@ def to_dict(cmd: Command) -> dict[str, Any]:
             return {"rerun": scenario, "slot": slot, "value": value}
         case Fallback():
             return {"fallback": True}
-        case AnswerKnowledge(text, replies, items):
-            return {"knowledge": {"text": text, "replies": [list(r) for r in replies], "items": list(items)}}
+        case AnswerKnowledge(text, replies, items, title, source):
+            k: dict[str, Any] = {"text": text, "replies": [list(r) for r in replies], "items": list(items)}
+            k.update({key: v for key, v in (("title", title), ("source", source)) if v})
+            return {"knowledge": k}
 
 
 def _value(v: Any, where: str) -> SlotValue:
@@ -137,10 +142,11 @@ def from_dict(d: Mapping[str, Any]) -> Command:
                 or not isinstance(replies, list)
                 or not all(isinstance(r, list) and len(r) == 2 and all(isinstance(x, str) and x for x in r)
                            for r in replies)
-                or not isinstance(k.get("items", []), list)):
+                or not isinstance(k.get("items", []), list)
+                or not all(isinstance(k.get(key, ""), str) for key in ("title", "source"))):
             raise CommandFormatError(f"knowledge needs text, replies as [label, message] pairs and items: {d!r}")
         return AnswerKnowledge(k["text"], tuple((r[0], r[1]) for r in replies),
-                               tuple(str(i) for i in k.get("items", [])))
+                               tuple(str(i) for i in k.get("items", [])), k.get("title", ""), k.get("source", ""))
     for key, cls in (("cancel", CancelScenario), ("restart", Restart), ("escape", Escape), ("fallback", Fallback)):
         if key in d:
             return cls()

@@ -7,6 +7,7 @@ once, so `fold(previous_events + outcome.events)` equals the state afterwards.
 
 from __future__ import annotations
 
+import logging
 import random
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -68,6 +69,8 @@ from chatcore.dialogue.values import (
     render_response,
 )
 
+log = logging.getLogger(__name__)
+
 
 @dataclass
 class TurnOutcome:
@@ -126,6 +129,28 @@ class _Turn:
             msg = BotMessage(msg.response, msg.text, label_replies(quick_replies), msg.rich, msg.kind)
         self.out.messages.append(msg)
         self.emit(BotUttered(response=msg.response, text=msg.text, quick_replies=list(msg.quick_replies)))
+
+    def knowledge_message(self, cmd: AnswerKnowledge) -> BotMessage:
+        """The knowledge base's own answer: the bot's `knowledge` response filled with it (E-L), its quick
+        replies first and then the suggestion buttons (but not one the response already offers); the plain
+        text bubble when the bot has no such response or it cannot be made (an answer was found, so never
+        the fallback)."""
+        suggestions = tuple(QuickReply.model_construct(label=label, action="message", message_text=message,
+                                                       block_id=None) for label, message in cmd.replies)
+        plain = BotMessage("knowledge", cmd.text, suggestions)
+        response = self.bot.responses.get("knowledge")
+        if response is None:
+            return plain
+        found = {"found": "yes", "answer": cmd.text, "title": cmd.title, "source": cmd.source}
+        try:
+            msg = render_response("knowledge", response, {"results": {"knowledge": found}}, self.rng)
+        except (MissingVariable, RenderError) as exc:
+            log.warning("bot %s: the knowledge response could not be made (%s: %s); sending the plain answer",
+                        self.bot.id, type(exc).__name__, exc)
+            return plain
+        own = {r.label for r in msg.replies}
+        added = tuple(s for s in suggestions if s.label not in own)
+        return BotMessage(msg.response, msg.text, msg.replies + added, msg.rich, msg.kind)
 
     def reject(self, cmd: Command, reason: str) -> None:
         self.emit(CommandRejected(command=to_dict(cmd), reason=reason))
@@ -236,10 +261,8 @@ class _Turn:
                     self.progressed = True
                 case Fallback():
                     fallback = True
-                case AnswerKnowledge(text=text, replies=replies):
-                    replies_out = tuple(QuickReply.model_construct(label=label, action="message", message_text=message,
-                                                                   block_id=None) for label, message in replies)
-                    msg = BotMessage("knowledge", text, replies_out)
+                case AnswerKnowledge():
+                    msg = self.knowledge_message(cmd)
                     self.out.messages.append(msg)
                     self.emit(BotUttered(response=msg.response, text=msg.text, quick_replies=list(msg.quick_replies)))
                     self.progressed = True
